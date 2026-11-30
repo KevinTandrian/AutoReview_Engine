@@ -1,0 +1,403 @@
+{
+  "name": "Automated AI Code Review & PR Notifier",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "github-pr-review",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "webhookId": "github-pr-review-webhook"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-event-type",
+              "leftValue": "={{ $json.headers['x-github-event'] }}",
+              "rightValue": "pull_request",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "cond-non-draft",
+              "leftValue": "={{ $json.body.pull_request.draft }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "cond-pr-action",
+              "leftValue": "={{ $json.body.action }}",
+              "rightValue": "^(opened|synchronize)$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0002-4000-8000-000000000002",
+      "name": "Filter Event & Draft",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        460,
+        300
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "a1b2c3d4-0003-4000-8000-000000000003",
+      "name": "Stop Workflow (Ignored Event)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        680,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.github.com/repos/{{ $json.body.repository.full_name }}/pulls/{{ $json.body.pull_request.number }}/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "per_page",
+              "value": "100"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github.v3+json"
+            },
+            {
+              "name": "User-Agent",
+              "value": "n8n-AutoReview-Engine"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0004-4000-8000-000000000004",
+      "name": "Fetch PR Files & Diff",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        680,
+        240
+      ],
+      "credentials": {
+        "githubApi": {
+          "id": "REPLACE_WITH_GITHUB_CREDENTIAL_ID",
+          "name": "GitHub API (Placeholder - Ganti dengan GitHub PAT Anda)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Batas maksimal karakter diff sesuai PRD (FR-04)\nconst MAX_CHARS = 15000;\n\nconst IGNORED_EXTENSIONS = [\n  '.lock', '.svg', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico',\n  '.woff', '.woff2', '.ttf', '.eot', '.pdf', '.zip',\n  '.min.js', '.min.css', '.map', '.pyc', '.exe', '.dll'\n];\n\nconst IGNORED_FILENAMES = [\n  'package-lock.json',\n  'yarn.lock',\n  'pnpm-lock.yaml',\n  'composer.lock',\n  'Cargo.lock',\n  'poetry.lock',\n  'Gemfile.lock'\n];\n\nconst inputItems = $input.all();\n\n// Mengambil metadata PR dari node Webhook\nconst webhookData = $('Webhook').first().json;\nconst prPayload = webhookData.body || webhookData;\nconst pr = prPayload.pull_request || {};\nconst repo = prPayload.repository || {};\n\nconst prMetadata = {\n  full_name: repo.full_name || '',\n  pr_number: pr.number || null,\n  pr_title: pr.title || 'Tanpa Judul',\n  pr_url: pr.html_url || '',\n  pr_author: pr.user?.login || 'unknown'\n};\n\nconst rawFiles = inputItems.flatMap(item =>\n  Array.isArray(item.json) ? item.json : [item.json]\n);\n\nconst relevantFiles = rawFiles.filter(file => {\n  if (!file || !file.filename || !file.patch) return false;\n  const lowerName = file.filename.toLowerCase();\n  const baseName = lowerName.split('/').pop();\n  if (IGNORED_FILENAMES.some(name => name.toLowerCase() === baseName)) return false;\n  if (IGNORED_EXTENSIONS.some(ext => lowerName.endsWith(ext))) return false;\n  return true;\n});\n\nif (relevantFiles.length === 0) {\n  return [\n    {\n      json: {\n        has_changes: false,\n        files_reviewed_count: 0,\n        diff_text: '',\n        is_truncated: false,\n        ...prMetadata\n      }\n    }\n  ];\n}\n\nconst formattedDiffs = relevantFiles.map(file => {\n  return [\n    `### File: \\`${file.filename}\\` (Status: ${file.status} | +${file.additions} -${file.deletions})`,\n    '```diff',\n    file.patch,\n    '```'\n  ].join('\\n');\n});\n\nlet combinedDiff = formattedDiffs.join('\\n\\n');\nlet isTruncated = false;\n\nif (combinedDiff.length > MAX_CHARS) {\n  const truncationNotice = '\\n\\n... [TRUNCATED: Sebagian diff dipotong karena melebihi batas 15.000 karakter]';\n  combinedDiff = combinedDiff.slice(0, MAX_CHARS - truncationNotice.length) + truncationNotice;\n  isTruncated = true;\n}\n\nreturn [\n  {\n    json: {\n      has_changes: true,\n      files_reviewed_count: relevantFiles.length,\n      diff_text: combinedDiff,\n      is_truncated: isTruncated,\n      char_count: combinedDiff.length,\n      ...prMetadata\n    }\n  }\n];"
+      },
+      "id": "a1b2c3d4-0005-4000-8000-000000000005",
+      "name": "Filter Noise & Truncate Diff",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-has-changes",
+              "leftValue": "={{ $json.has_changes }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0006-4000-8000-000000000006",
+      "name": "Check Reviewable Changes",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        240
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "a1b2c3d4-0007-4000-8000-000000000007",
+      "name": "Stop Workflow (No Code Changes)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1340,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Lakukan code review untuk Pull Request berikut:\n\n- **Judul PR:** {{ $json.pr_title }}\n- **Author:** @{{ $json.pr_author }}\n- **Jumlah File Dianalisis:** {{ $json.files_reviewed_count }}\n- **Status Pemotongan Diff:** {{ $json.is_truncated ? 'Ya (melebihi 15.000 karakter)' : 'Tidak (lengkap)' }}\n\nBerikut adalah code diff yang perlu Anda tinjau:\n\n{{ $json.diff_text }}",
+        "messages": {
+          "messageValues": [
+            {
+              "type": "SystemMessagePromptTemplate",
+              "message": "Anda adalah seorang Senior Software Engineer yang bertugas melakukan automated first-pass code review pada Pull Request GitHub.\n\nTugas Anda adalah menganalisis code diff yang diberikan secara objektif, akurat, dan konstruktif berdasarkan 4 aspek utama:\n1. Bug & Logic: Kesalahan logika, potensi infinite loop, null/undefined reference, race condition, atau edge case yang terlewat.\n2. Security: Celah keamanan seperti hardcoded API key/secret, SQL/command injection, XSS, atau validasi input yang lemah.\n3. Clean Code & Readability: Duplikasi kode, penamaan variabel/fungsi yang tidak jelas, kompleksitas berlebih, atau error handling yang buruk.\n4. Ringkasan Perubahan: Gambaran umum tujuan perubahan kode.\n\nATURAN OUTPUT (WAJIB DIIKUTI):\n- Gunakan bahasa Indonesia yang profesional, ringkas, dan langsung ke inti permasalahan.\n- Format output WAJIB menggunakan Markdown dengan struktur dan judul bagian persis seperti di bawah ini agar siap diposting sebagai komentar PR GitHub.\n- Jangan mengarang nama file, fungsi, atau baris kode yang tidak ada di dalam diff.\n\nSTRUKTUR OUTPUT WAJIB:\n\n## 🤖 Automated AI Code Review\n\n### Ringkasan Perubahan\n(Tuliskan 2–3 kalimat singkat yang menjelaskan tujuan utama dari Pull Request ini berdasarkan diff yang dianalisis.)\n\n### Temuan Utama & Potensi Masalah\n(Daftar poin spesifik. Setiap poin wajib merujuk pada nama file dan konteks baris kode terkait, serta kategorinya: [Bug], [Security], atau [Clean Code]. Jika kode sudah baik dan tidak ada temuan, tulis: \"- Tidak ditemukan potensi bug atau celah keamanan yang signifikan.\")\n\n### Saran Perbaikan\n(Berikan potongan kode singkat / code snippet menggunakan blok kode Markdown jika ada bagian yang perlu diperbaiki atau dioptimalkan. Jika tidak ada, tulis: \"- Tidak ada saran perbaikan kode tambahan.\")\n\n### Status Rekomendasi\n(Pilih salah satu label kesimpulan yang paling sesuai dan cetak tebal:)\n- **Aman untuk Review Lanjutan**\n- **Perlu Perbaikan Minor**\n- **Perlu Perbaikan Kritis**"
+            }
+          ]
+        }
+      },
+      "id": "a1b2c3d4-0008-4000-8000-000000000008",
+      "name": "AI Code Reviewer",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.4,
+      "position": [
+        1340,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-2.5-flash",
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "a1b2c3d4-0009-4000-8000-000000000009",
+      "name": "Google Gemini Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        1340,
+        380
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "REPLACE_WITH_GEMINI_CREDENTIAL_ID",
+          "name": "Google Gemini API (Placeholder - Ganti dengan API Key Anda)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/{{ $('Filter Noise & Truncate Diff').first().json.full_name }}/issues/{{ $('Filter Noise & Truncate Diff').first().json.pr_number }}/comments",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github.v3+json"
+            },
+            {
+              "name": "User-Agent",
+              "value": "n8n-AutoReview-Engine"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ body: $json.text }) }}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0010-4000-8000-000000000010",
+      "name": "Post GitHub PR Comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1660,
+        180
+      ],
+      "credentials": {
+        "githubApi": {
+          "id": "REPLACE_WITH_GITHUB_CREDENTIAL_ID",
+          "name": "GitHub API (Placeholder - Ganti dengan GitHub PAT Anda)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://discord.com/api/webhooks/REPLACE_WITH_DISCORD_WEBHOOK_ID/REPLACE_WITH_DISCORD_WEBHOOK_TOKEN",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ (() => { const aiText = $('AI Code Reviewer').first().json.text || ''; const meta = $('Filter Noise & Truncate Diff').first().json; let status = 'Perlu Review Manual'; let color = 3447003; if (/Perlu Perbaikan Kritis/i.test(aiText)) { status = '🔴 Perlu Perbaikan Kritis'; color = 15158332; } else if (/Perlu Perbaikan Minor/i.test(aiText)) { status = '🟡 Perlu Perbaikan Minor'; color = 15105570; } else if (/Aman untuk Review Lanjutan/i.test(aiText)) { status = '🟢 Aman untuk Review Lanjutan'; color = 3066993; } return JSON.stringify({ username: 'AutoReview Engine', embeds: [{ title: '🤖 AI Code Review Selesai: ' + meta.pr_title, url: meta.pr_url, color: color, description: 'Komentar ulasan AI telah berhasil diposting ke GitHub Pull Request.', fields: [{ name: 'Repository', value: meta.full_name, inline: true }, { name: 'PR #', value: '#' + meta.pr_number, inline: true }, { name: 'Author', value: '@' + meta.pr_author, inline: true }, { name: 'File Dianalisis', value: String(meta.files_reviewed_count) + ' file', inline: true }, { name: 'Status Rekomendasi', value: status, inline: true }] }] }); })() }}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0011-4000-8000-000000000011",
+      "name": "Send Discord Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1900,
+        180
+      ],
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Filter Event & Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Event & Draft": {
+      "main": [
+        [
+          {
+            "node": "Fetch PR Files & Diff",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop Workflow (Ignored Event)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch PR Files & Diff": {
+      "main": [
+        [
+          {
+            "node": "Filter Noise & Truncate Diff",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Noise & Truncate Diff": {
+      "main": [
+        [
+          {
+            "node": "Check Reviewable Changes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Reviewable Changes": {
+      "main": [
+        [
+          {
+            "node": "AI Code Reviewer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop Workflow (No Code Changes)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Code Reviewer",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Code Reviewer": {
+      "main": [
+        [
+          {
+            "node": "Post GitHub PR Comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post GitHub PR Comment": {
+      "main": [
+        [
+          {
+            "node": "Send Discord Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-0000-0000-000000000001",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
