@@ -67,10 +67,43 @@ Sistem otomasi *first-pass code review* berbasis **n8n** yang menganalisis setia
 
 ---
 
-## 🚀 Cara Menggunakan Template Ini (`autoreview-workflow.json`)
-1. Buka dashboard **n8n** → **Create Workflow** → menu (`⋮`) → **Import from File...** → pilih `autoreview-workflow.json`.
-2. Isi kredensial pada node berikut (gunakan fitur **Credentials** n8n, jangan di-*hardcode*):
-   * **`Fetch PR Files & Diff`** & **`Post GitHub PR Comment`**: Hubungkan dengan **GitHub API** credential (Personal Access Token dengan scope `repo`).
-   * **`Google Gemini Chat Model`**: Hubungkan dengan **Google Gemini (PaLM) API** credential.
-   * **`Send Discord Notification`**: Ganti URL placeholder dengan Webhook URL channel Discord Anda.
-3. Klik **Publish** di n8n, salin **Production Webhook URL**, lalu pasang di repositori GitHub Anda pada **Settings → Webhooks → Add webhook** (`Content type: application/json`, event: **Pull requests**).
+## 🚀 Panduan Setup untuk Pengguna Baru
+
+### Prasyarat
+Siapkan 3 hal berikut sebelum memulai:
+1. **n8n** (bisa menggunakan **n8n Cloud** atau **Self-Hosted/Localhost**).
+2. **GitHub Personal Access Token (PAT):** Buat di GitHub → *Settings → Developer settings → Personal access tokens → Tokens (classic)* dengan scope **`repo`**.
+3. **Google Gemini API Key:** Buat gratis di [Google AI Studio](https://aistudio.google.com/apikey).
+4. **Discord Webhook URL:** Buat di Discord → *Server Settings → Integrations → Webhooks → New Webhook → Copy Webhook URL*.
+
+---
+
+### Langkah Instalasi
+
+1. **Impor Workflow ke n8n**
+   * Unduh file [`autoreview-workflow.json`](autoreview-workflow.json) dari repositori ini.
+   * Buka dashboard **n8n** → **Create Workflow** → klik menu (`⋮`) di kanan atas → **Import from File...** → pilih `autoreview-workflow.json`.
+
+2. **Hubungkan Kredensial (Aman via n8n Credentials)**
+   * **`Fetch PR Files & Diff`** & **`Post GitHub PR Comment`**:
+     * Pilih *Credential Type:* **`GitHub API`** → buat/pilih credential dengan **User** (username GitHub Anda) dan **Access Token** (PAT scope `repo`).
+   * **`Google Gemini Chat Model`**:
+     * Pilih/buat credential **Google Gemini(PaLM) Api** dengan API Key dari Google AI Studio.
+     * Pada kolom **Model**, pilih model cepat terbaru yang tersedia (disarankan **`Gemini Flash-Lite Latest`** atau **`Gemini Flash Latest`** agar waktu review < 10 detik).
+   * **`Send Discord Notification`**:
+     * Ganti URL placeholder pada kolom **URL** dengan **Webhook URL Discord** Anda.
+
+3. **Aktifkan Workflow & Siapkan URL Publik**
+   * Klik **Publish** (atau aktifkan workflow) di kanan atas n8n.
+   * Buka node **`Webhook`** dan salin **Production URL** (`.../webhook/github-pr-review`).
+   * **Catatan untuk Localhost:** Jika n8n berjalan di `localhost:5678`, jalankan tunnel seperti **ngrok** (`ngrok http 5678`), lalu ganti `http://localhost:5678` dengan URL HTTPS dari ngrok.
+
+4. **Pasang Webhook di Repositori GitHub Target**
+   * Buka repositori GitHub Anda → **Settings → Webhooks → Add webhook**.
+   * **Payload URL:** Tempel Production Webhook URL n8n Anda.
+   * **Content type:** Pilih **`application/json`**.
+   * **Events:** Pilih *Let me select individual events* → centang hanya **Pull requests**.
+   * Klik **Add webhook**.
+
+5. **Uji Coba**
+   * Buat branch baru dengan perubahan kode, lalu buka **Pull Request**. Dalam beberapa detik, komentar ulasan AI akan muncul di halaman PR dan ringkasannya terkirim ke channel Discord Anda!
